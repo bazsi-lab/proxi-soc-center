@@ -1,0 +1,23 @@
+
+
+## Alpine linux base config - ansible ready
+
+# login
+
+root >>password
+
+# set hostname 
+
+echo >> 'hostname' /etc/hostname
+
+# set permanently, activate the change
+
+hostname -F /etc/hostname
+
+# verify hostname
+
+hostname
+<hostname>
+
+
+ 

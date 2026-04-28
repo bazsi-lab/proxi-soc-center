@@ -1,0 +1,164 @@
+nmcli connection show
+
+sudo ip addr add 192.168.1.100/24 dev ens18
+sudo ip route add default via 192.168.1.1
+
+ip link show
+ls /etc/netplan/
+sudo nano /etc/netplan/00-installer-config.yaml
+
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    ens18:
+      dhcp4: false
+      addresses:
+        - 192.168.1.100/24
+      routes:
+        - to: default
+          via: 192.168.1.1
+      nameservers:
+        addresses: [8.8.8.8, 1.1.1.1]
+		
+sudo netplan try
+sudo netplan apply
+ip addr show ens18
+ip route
+
+
+
+# ─── ON THE VM (Proxmox noVNC console) ──────────────────────────────────────
+
+# Temp IP — no reboot needed, gone after restart
+sudo ip addr add 192.168.10.XX/24 dev enp6s18
+sudo ip route add default via 192.168.10.1
+
+# ─── ON YOUR MACHINE ────────────────────────────────────────────────────────
+
+# Add to ssh config
+cat >> ~/.ssh/config << 'EOF'
+
+Host proxi-wazuh
+    HostName 192.168.10.XX
+    User wazuh
+    IdentitiesOnly no
+EOF
+
+# Connect
+ssh proxi-wazuh
+
+# ─── NOW INSIDE THE VM — make everything persistent ─────────────────────────
+
+sudo apt update && sudo apt install -y openssh-server
+sudo systemctl enable ssh
+sudo systemctl start ssh
+
+# Check interface name
+ip link show
+
+# Delete old, create persistent static IP
+sudo nmcli con delete enp6s18
+sudo nmcli con add type ethernet con-name k8-static ifname enp6s18 \
+  ipv4.method manual \
+  ipv4.addresses "192.168.10.XX/24" \
+  ipv4.gateway "192.168.10.1" \
+  ipv4.dns "192.168.10.1,8.8.8.8" \
+  connection.autoconnect yes
+sudo nmcli con up k8-static
+
+# Verify
+ip addr show enp6s18
+ip route show
+ping -c 3 192.168.10.1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ─── 1. VERIFY current state ───────────────────────────────────────────────
+
+# Does br0 exist at all?
+brctl show br0
+
+# Is the physical NIC a bridge slave?
+nmcli con show | grep -E "enp0s31f6|br0"   # adjust NIC name for proxmox
+
+# What NIC name does proxmox use?
+ip link show
+
+
+# ─── 2. CREATE br0 (if missing) ────────────────────────────────────────────
+
+# Create the bridge itself
+sudo nmcli con add type bridge con-name br0 ifname br0 \
+  ipv4.method manual \
+  ipv4.addresses "192.168.10.X/24" \
+  ipv4.gateway "192.168.10.1" \
+  ipv4.dns "192.168.10.1,8.8.8.8" \
+  connection.autoconnect yes
+
+# Attach the physical NIC as a bridge slave (replace enp0s31f6 with actual NIC)
+sudo nmcli con add type ethernet con-name br0-slave ifname enp0s31f6 \
+  master br0 \
+  connection.autoconnect yes
+
+# Bring both up
+sudo nmcli con up br0
+sudo nmcli con up br0-slave
+
+
+# ─── 3. VERIFY bridge is complete ──────────────────────────────────────────
+
+# Physical NIC must appear under br0 interfaces
+brctl show br0
+
+# br0 must have the correct IP and gateway
+ip addr show br0
+ip route show
+
+
+# ─── 4. POINT VMs at br0 (for each VM) ────────────────────────────────────
+
+# Check current NIC attachment
+virsh domiflist <vm-name>
+
+# Detach the NAT NIC (replace MAC with actual from above)
+virsh detach-interface <vm-name> network --mac 52:54:00:xx:xx:xx --config
+
+# Attach new NIC on br0
+virsh attach-interface <vm-name> bridge br0 --model virtio --config
+
+
+# ─── 5. INSIDE EACH VM — fix the connection ────────────────────────────────
+
+# Delete the old broken connection (replace con-name as needed)
+sudo nmcli con delete enp1s0
+
+# Create a clean static connection
+sudo nmcli con add type ethernet con-name k8-static ifname enp1s0 \
+  ipv4.method manual \
+  ipv4.addresses "192.168.10.XX/24" \
+  ipv4.gateway "192.168.10.1" \
+  ipv4.dns "192.168.10.1,8.8.8.8" \
+  connection.autoconnect yes
+
+sudo nmcli con up k8-static
+
+# Verify routing — default must point to 192.168.10.1
+ip route show
+ping -c 3 192.168.10.1
